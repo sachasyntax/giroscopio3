@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<title>TRAUMATOFONO – ULTRA SENSIBLE</title>
+<style>
+body{
+  margin:0;
+  background:black;
+  color:#0f0;
+  font-family:monospace;
+  text-align:center;
+}
+button{
+  margin-top:40vh;
+  width:120px;
+  height:120px;
+  border-radius:50%;
+  border:none;
+  background:#00ff00;
+  font-size:24px;
+  font-weight:bold;
+}
+</style>
+</head>
+<body>
+
+<button id="start">▶</button>
+
+<script>
+let audioCtx, node, micStream;
+const bufferSize = 4096;
+let feedback = new Float32Array(bufferSize);
+
+let signalType1=0, signalType2=0;
+let freq1=440, freq2=220;
+let rate1=10, rate2=10;
+
+let lfoRate=2;
+let phaseShiftBase=0;
+let phaseShifts1=[], phaseShifts2=[];
+let lfoPhaseShifts1=[], lfoPhaseShifts2=[];
+let lfoShapes=['sine','triangle','square','noise'];
+let lfoShapeSet1=[], lfoShapeSet2=[];
+
+function resetPhaseAndLfoShapes(){
+  phaseShifts1 = Array.from({length:5},()=>Math.random()*phaseShiftBase);
+  phaseShifts2 = Array.from({length:5},()=>Math.random()*phaseShiftBase);
+  lfoPhaseShifts1 = Array.from({length:5},()=>Math.random()*phaseShiftBase);
+  lfoPhaseShifts2 = Array.from({length:5},()=>Math.random()*phaseShiftBase);
+  lfoShapeSet1 = Array.from({length:5},()=>lfoShapes[Math.floor(Math.random()*4)]);
+  lfoShapeSet2 = Array.from({length:5},()=>lfoShapes[Math.floor(Math.random()*4)]);
+}
+
+function triggerRandomAll(){
+  freq1 = 20 + Math.random()*19980;
+  freq2 = 20 + Math.random()*19980;
+  rate1 = 1 + Math.random()*200;
+  rate2 = 1 + Math.random()*200;
+  lfoRate = 0.5 + Math.random()*10;
+  signalType1 = Math.floor(Math.random()*5);
+  signalType2 = Math.floor(Math.random()*5);
+  phaseShiftBase = Math.random()*20*Math.PI;
+  resetPhaseAndLfoShapes();
+}
+
+function initAudio(){
+  audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+  node = audioCtx.createScriptProcessor(bufferSize,1,2);
+
+  navigator.mediaDevices.getUserMedia({audio:true})
+    .then(stream=>{
+      micStream = audioCtx.createMediaStreamSource(stream);
+      micStream.connect(node);
+    });
+
+  node.onaudioprocess = e=>{
+    const L=e.outputBuffer.getChannelData(0);
+    const R=e.outputBuffer.getChannelData(1);
+
+    for(let i=0;i<bufferSize;i++){
+      const s1=[
+        (i%Math.floor(rate1))===0?1:0,
+        Math.sin(2*Math.PI*i*freq1/bufferSize+phaseShifts1[0]),
+        ((i*freq1/bufferSize)%1)>0.5?1:-1,
+        2*Math.abs(2*((i*freq1/bufferSize)%1)-1)-1,
+        Math.random()*2-1
+      ][Math.floor(signalType1)];
+
+      const s2=[
+        (i%Math.floor(rate2))===0?1:0,
+        Math.sin(2*Math.PI*i*freq2/bufferSize+phaseShifts2[0]),
+        ((i*freq2/bufferSize)%1)>0.5?1:-1,
+        2*Math.abs(2*((i*freq2/bufferSize)%1)-1)-1,
+        Math.random()*2-1
+      ][Math.floor(signalType2)];
+
+      let sig=s1+s2+0.4*(feedback[i]||0);
+      sig=Math.max(-1,Math.min(1,sig));
+      L[i]=R[i]=sig;
+      feedback[i]=sig;
+    }
+  };
+
+  node.connect(audioCtx.destination);
+  resetPhaseAndLfoShapes();
+}
+
+// SENSOR CONTINUO
+const sensor={alpha:0,beta:0,gamma:0,accX:0,accY:0,accZ:0,rotA:0,rotB:0,rotG:0};
+
+function updateFromSensors(){
+  // signalType continua 0-4
+  signalType1 = (sensor.gamma+90)/180*4;
+  signalType2 = (sensor.beta+90)/180*4;
+
+  // freq logaritmica continua
+  freq1 = 20*Math.pow(2, ((sensor.beta+90)/180*10));
+  freq2 = 20*Math.pow(2, ((sensor.gamma+90)/180*10));
+
+  // rate continua
+  rate1 = 1 + Math.abs(sensor.rotB)*5;
+  rate2 = 1 + Math.abs(sensor.rotG)*5;
+
+  // lfoRate continua
+  lfoRate = 0.5 + ((Math.abs(sensor.rotA)||0)/90)*10;
+
+  // phaseShiftBase continua
+  phaseShiftBase = (sensor.alpha||0)/360*20*Math.PI;
+  resetPhaseAndLfoShapes();
+
+  // triggerRandomAll su piccolo shake
+  const shake = Math.abs(sensor.accX)+Math.abs(sensor.accY)+Math.abs(sensor.accZ);
+  if(shake>5) triggerRandomAll();
+}
+
+document.getElementById("start").onclick=async()=>{
+  if(typeof DeviceMotionEvent?.requestPermission==="function"){
+    await DeviceMotionEvent.requestPermission();
+  }
+  initAudio();
+
+  window.addEventListener("deviceorientation",e=>{
+    sensor.alpha=e.alpha||0;
+    sensor.beta=e.beta||0;
+    sensor.gamma=e.gamma||0;
+  });
+
+  window.addEventListener("devicemotion",e=>{
+    const a=e.accelerationIncludingGravity||{};
+    const r=e.rotationRate||{};
+    sensor.accX=a.x||0;
+    sensor.accY=a.y||0;
+    sensor.accZ=a.z||0;
+    sensor.rotA=r.alpha||0;
+    sensor.rotB=r.beta||0;
+    sensor.rotG=r.gamma||0;
+  });
+
+  setInterval(updateFromSensors,20); // 50 fps, molto reattivo
+};
+</script>
+</body>
+</html>
